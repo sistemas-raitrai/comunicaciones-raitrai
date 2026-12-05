@@ -1315,7 +1315,6 @@ function htmlAsistenciaFichaNfc(asistencia) {
       <strong>Asistencia médica</strong>
       <div>Compañía: ${esc(asistencia.compania || "Pendiente de asignación")}</div>
       ${asistencia.modalidad ? `<div>${etiqueta}: ${esc(asistencia.codigo || "Pendiente de asignación")}</div>` : ""}
-      <div>Coordinador: ${esc(asistencia.coordinador || asistencia.coordinadorEstado)}</div>
     </div>`;
 }
 
@@ -1432,6 +1431,10 @@ function buildPassengerHtml(
         ? "ok"
         : "warn";
 
+  const coordinadores = Array.isArray(passenger.coordinadores)
+    ? passenger.coordinadores
+    : [passenger.asistenciaMedica?.coordinador].filter(Boolean);
+
   return `
     ${htmlAsistenciaFichaNfc(passenger.asistenciaMedica)}
     <div class="person-header">
@@ -1455,6 +1458,13 @@ function buildPassengerHtml(
             .join(" · ")
         )}
       </p>
+
+      ${coordinadores.length ? `
+        <p>
+          <strong>${coordinadores.length === 1 ? "Coordinador" : "Coordinadores"}:</strong>
+          ${esc(coordinadores.join(" y "))}
+        </p>
+      ` : ""}
 
       <div class="status-row">
         <span class="status-pill ${statusClass}">
