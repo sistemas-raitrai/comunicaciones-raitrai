@@ -5,7 +5,11 @@ import {
 const $ = (id) =>
   document.getElementById(id);
 
+const LECTOR_COORD_TOKEN = "raitrai_lector_coordinacion";
+
 const state = {
+  coordinacion: false,
+  codigoGrupoLeido: "",
   sessionToken: "",
   activeGroup: null,
 
@@ -40,6 +44,11 @@ async function init() {
   */
 
   capturarNfcDesdeUrl();
+
+  if (new URLSearchParams(location.search).has("coordinacion") || sessionStorage.getItem(LECTOR_COORD_TOKEN)) {
+    await iniciarModoCoordinacion();
+    return;
+  }
 
   const codigoPendiente =
     state.pendingNfcCode ||
@@ -113,6 +122,57 @@ async function init() {
   */
 
   await restaurarSesion();
+}
+
+async function iniciarModoCoordinacion() {
+  state.coordinacion = true;
+  $("btnIrAsistencia").classList.add("hidden");
+  state.sessionToken = sessionStorage.getItem(LECTOR_COORD_TOKEN) || "";
+  try {
+    if (!state.sessionToken) {
+      state.sessionToken = await recibirAccesoCoordinacion();
+      sessionStorage.setItem(LECTOR_COORD_TOKEN, state.sessionToken);
+    }
+    await callApiSession("estadoLectorCoordinacion", {});
+    state.activeGroup = { nombre: "Coordinación General" };
+    state.modo = "ficha_medica";
+    abrirLector();
+    await procesarNfcPendiente();
+  } catch (error) {
+    sessionStorage.removeItem(LECTOR_COORD_TOKEN);
+    mostrarLogin();
+    $("loginPanel").classList.add("hidden");
+    $("loadingPanel").classList.remove("hidden");
+    $("loadingPanel").textContent = error.message || "Abre el lector desde Coordinación General.";
+  }
+}
+
+function recibirAccesoCoordinacion() {
+  return new Promise((resolve, reject) => {
+    if (!window.opener) return reject(new Error("Abre el lector desde Coordinación General."));
+    const canal = new URLSearchParams(location.search).get("coordinacion");
+    if (!/^[a-f0-9-]{36}$/.test(canal || "")) {
+      return reject(new Error("Abre el lector desde Coordinación General."));
+    }
+    const limpiar = () => {
+      window.removeEventListener("message", recibir);
+      clearTimeout(temporizador);
+    };
+    const recibir = (event) => {
+      const datos = event.data;
+      if (event.source !== window.opener || datos?.tipo !== "raitrai-lector-acceso" ||
+          datos.canal !== canal || !/^cg_[a-zA-Z0-9_-]{1,2048}[.][a-zA-Z0-9_-]{43}$/.test(datos.token || "")) return;
+      limpiar();
+      window.opener = null;
+      resolve(datos.token);
+    };
+    const temporizador = setTimeout(() => {
+      limpiar();
+      reject(new Error("No se recibió el acceso. Abre el lector nuevamente desde Coordinación General."));
+    }, 20000);
+    window.addEventListener("message", recibir);
+    window.opener.postMessage({ tipo: "raitrai-lector-listo", canal }, "*");
+  });
 }
 
 function restaurarGrupoDesdeLocalStorage() {
@@ -584,6 +644,11 @@ function mostrarLogin() {
 }
 
 function cerrarSesionGrupo() {
+  if (state.coordinacion) {
+    limpiarSesion();
+    location.replace(location.pathname);
+    return;
+  }
   limpiarSesion();
 
   state.groupPassengerList =
@@ -837,6 +902,11 @@ async function consultarCodigo(
       aprovechando la propia respuesta.
     */
 
+    if (state.coordinacion) {
+      state.codigoGrupoLeido = codigo;
+      void cargarDocumentosAsistenciaNfc();
+    }
+
     if (
       response.grupoLector
     ) {
@@ -925,7 +995,7 @@ function capturarNfcDesdeUrl() {
 async function procesarNfcPendiente() {
   const codigo = state.pendingNfcCode || sessionStorage.getItem(PORTAL_CONFIG.pendingNfcKey) || "";
   if (!codigo || !state.sessionToken) return;
-  const intencion = localStorage.getItem("raitrai_nfc_intencion_v2");
+  const intencion = state.coordinacion ? "ficha_medica" : localStorage.getItem("raitrai_nfc_intencion_v2");
   if (intencion !== "ficha_medica") {
     try {
       const response = await callApiSession("estadoAsistencia", {});
@@ -1253,12 +1323,17 @@ async function cargarDocumentosAsistenciaNfc() {
   const estado = $("estadoAsistenciaNfc");
   const lista = $("documentosAsistenciaNfc");
   if (!estado || !lista || !state.sessionToken) return;
+  const codigoNfc = state.codigoGrupoLeido;
+  if (state.coordinacion && !codigoNfc) {
+    estado.textContent = "Lee una pulsera para consultar los documentos de su grupo.";
+    return;
+  }
   const token = state.sessionToken;
   lista.replaceChildren();
   estado.textContent = "Cargando documentos…";
   try {
-    const respuesta = await callApiSession("documentosAsistenciaGrupo", {});
-    if (state.sessionToken !== token) return;
+    const respuesta = await callApiSession("documentosAsistenciaGrupo", { codigoNfc });
+    if (state.sessionToken !== token || state.codigoGrupoLeido !== codigoNfc) return;
     estado.textContent = respuesta.compania || (respuesta.documentos.length
       ? "" : "Sin documentos adjuntos.");
     if (respuesta.compania && !respuesta.documentos.length) {
@@ -1270,7 +1345,7 @@ async function cargarDocumentosAsistenciaNfc() {
       boton.type = "button";
       boton.className = "text-button";
       boton.textContent = documento.nombre;
-      boton.addEventListener("click", () => abrirDocumentoAsistenciaNfc(documento.archivo, token));
+      boton.addEventListener("click", () => abrirDocumentoAsistenciaNfc(documento.archivo, token, codigoNfc));
       fila.append(boton);
       lista.append(fila);
     }
@@ -1279,7 +1354,7 @@ async function cargarDocumentosAsistenciaNfc() {
   }
 }
 
-async function abrirDocumentoAsistenciaNfc(archivo, token) {
+async function abrirDocumentoAsistenciaNfc(archivo, token, codigoNfc) {
   const estado = $("estadoAsistenciaNfc");
   if (state.sessionToken !== token) return;
   const visor = window.open("about:blank", "_blank");
@@ -1294,7 +1369,7 @@ async function abrirDocumentoAsistenciaNfc(archivo, token) {
     const respuesta = await fetch(PORTAL_CONFIG.apiUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accion: "abrirPdfAsistenciaGrupo", sessionToken: token, archivo })
+      body: JSON.stringify({ accion: "abrirPdfAsistenciaGrupo", sessionToken: token, archivo, codigoNfc })
     });
     if (!respuesta.ok) throw new Error("No fue posible abrir el PDF.");
     const blob = await respuesta.blob();
@@ -2052,6 +2127,14 @@ function validateApiUrl() {
 }
 
 function limpiarSesion() {
+  if (state.coordinacion) {
+    sessionStorage.removeItem(LECTOR_COORD_TOKEN);
+    state.sessionToken = "";
+    state.activeGroup = null;
+    state.codigoGrupoLeido = "";
+    state.pendingNfcCode = "";
+    return;
+  }
   localStorage.removeItem(
     PORTAL_CONFIG.sessionTokenKey
   );
