@@ -377,6 +377,7 @@ async function iniciarSesion() {
 }
 
 function abrirLector() {
+  void cargarDocumentosAsistenciaNfc();
   const group =
     state.activeGroup ||
     {};
@@ -563,6 +564,8 @@ async function restaurarSesion() {
 }
 
 function mostrarLogin() {
+  $("documentosAsistenciaNfc")?.replaceChildren();
+  $("estadoAsistenciaNfc")?.replaceChildren();
   $("loadingPanel")
     ?.classList
     .add("hidden");
@@ -1231,6 +1234,87 @@ async function cargarPasajeroGrupo(
   }
 }
 
+function htmlAsistenciaFichaNfc(asistencia) {
+  if (!asistencia) return "";
+  if (asistencia.noDisponible) {
+    return '<div class="compatibility-box">Asistencia médica no disponible.</div>';
+  }
+  const etiqueta = asistencia.modalidad === "universal" ? "Código grupal" : "Código individual";
+  return `
+    <div class="compatibility-box">
+      <strong>Asistencia médica</strong>
+      <div>Compañía: ${esc(asistencia.compania || "Pendiente de asignación")}</div>
+      ${asistencia.modalidad ? `<div>${etiqueta}: ${esc(asistencia.codigo || "Pendiente de asignación")}</div>` : ""}
+      <div>Coordinador: ${esc(asistencia.coordinador || asistencia.coordinadorEstado)}</div>
+    </div>`;
+}
+
+async function cargarDocumentosAsistenciaNfc() {
+  const estado = $("estadoAsistenciaNfc");
+  const lista = $("documentosAsistenciaNfc");
+  if (!estado || !lista || !state.sessionToken) return;
+  const token = state.sessionToken;
+  lista.replaceChildren();
+  estado.textContent = "Cargando documentos…";
+  try {
+    const respuesta = await callApiSession("documentosAsistenciaGrupo", {});
+    if (state.sessionToken !== token) return;
+    estado.textContent = respuesta.compania || (respuesta.documentos.length
+      ? "" : "Sin documentos adjuntos.");
+    if (respuesta.compania && !respuesta.documentos.length) {
+      estado.textContent += " · Sin documentos adjuntos.";
+    }
+    for (const documento of respuesta.documentos) {
+      const fila = document.createElement("li");
+      const boton = document.createElement("button");
+      boton.type = "button";
+      boton.className = "text-button";
+      boton.textContent = documento.nombre;
+      boton.addEventListener("click", () => abrirDocumentoAsistenciaNfc(documento.archivo, token));
+      fila.append(boton);
+      lista.append(fila);
+    }
+  } catch (error) {
+    if (state.sessionToken === token) estado.textContent = "No fue posible cargar los documentos de asistencia.";
+  }
+}
+
+async function abrirDocumentoAsistenciaNfc(archivo, token) {
+  const estado = $("estadoAsistenciaNfc");
+  if (state.sessionToken !== token) return;
+  const visor = window.open("about:blank", "_blank");
+  if (!visor) {
+    estado.textContent = "Permite las ventanas emergentes para abrir el PDF.";
+    return;
+  }
+  visor.opener = null;
+  visor.document.body.textContent = "Abriendo PDF…";
+  try {
+    validateApiUrl();
+    const respuesta = await fetch(PORTAL_CONFIG.apiUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accion: "abrirPdfAsistenciaGrupo", sessionToken: token, archivo })
+    });
+    if (!respuesta.ok) throw new Error("No fue posible abrir el PDF.");
+    const blob = await respuesta.blob();
+    if (state.sessionToken !== token || visor.closed) {
+      visor.close();
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([blob], { type: "application/pdf" }));
+    visor.location.replace(url);
+    const reloj = window.setInterval(() => {
+      if (!visor.closed) return;
+      URL.revokeObjectURL(url);
+      window.clearInterval(reloj);
+    }, 2000);
+  } catch (error) {
+    visor.close();
+    if (state.sessionToken === token) estado.textContent = "No fue posible abrir el PDF.";
+  }
+}
+
 function buildPassengerHtml(
   passenger,
   group
@@ -1274,6 +1358,7 @@ function buildPassengerHtml(
         : "warn";
 
   return `
+    ${htmlAsistenciaFichaNfc(passenger.asistenciaMedica)}
     <div class="person-header">
       <h3>
         ${esc(
